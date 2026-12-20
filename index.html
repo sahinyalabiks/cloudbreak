@@ -251,7 +251,7 @@ function elevation(x,y,z){
 }
 function iceAt(x,y,z){const l=Math.abs(y);if(l<.8)return false;return l>.88+snoise(x*5,y*5,z*5)*.035}
 /* layered prism terrain: each layer is a flat organic slab with cliff walls */
-const NF=10;
+const NF=10,NS=NF+1;
 const FOR_TOP=[.2,.5,.25],FOR_WALL=[.1,.31,.17];
 const LAYERS=[
  {n:'shelf',   r:-.025,par:-.05, t:T.SHALLOW, top:[.42,.86,.82],wall:[.22,.6,.68],up:[1,9]},
@@ -267,32 +267,76 @@ const LAYERS=[
 ];
 LAYERS.forEach((L,i)=>{L.own=i;L.R=R+L.r});
 const SEABED=-.05;
-function fieldsAt(x,y,z,F){
- const e=elevation(x,y,z),lat=Math.abs(y),m=fbm(x*2.3+50,y*2.3,z*2.3+9,3);
- const fo=Math.min((m-.06)*.3,(.8-lat)*.5);
- F[0]=e+.07;F[1]=e;F[2]=e-.05;F[3]=e-.36;F[4]=e-.58;
- /* forest sits strictly inside one base layer (margin keeps it off layer edges) so forests never stack */
- F[5]=Math.min(e-.012,.038-e,fo);F[6]=Math.min(e-.07,.34-e,fo);F[7]=Math.min(e-.38,.56-e,fo);F[8]=Math.min(e-.6,fo);
- F[9]=lat>.78?(lat-.88-snoise(x*5,y*5,z*5)*.035):-1;
- return e;
+/* ---- sphere field grid: all terrain layers are derived from per-vertex fields on one icosphere ---- */
+let U=null,faces=null,FV=null,NV=0,NB=null,VFO=null,VF=null,GRID=null;const GR=28;
+function distFrom(src){
+ const d=new Float32Array(NV).fill(9),closed=new Uint8Array(NV),h=new Heap();
+ for(let v=0;v<NV;v++)if(src[v]){d[v]=0;h.push(0,v)}
+ while(h.size){const u=h.pop();if(closed[u])continue;closed[u]=1;const du=d[u];if(du>.6)continue;const ux=U[u*3],uy=U[u*3+1],uz=U[u*3+2];
+  for(const w of NB[u]){if(closed[w])continue;const nd=du+Math.acos(Math.min(1,ux*U[w*3]+uy*U[w*3+1]+uz*U[w*3+2]));if(nd<d[w]){d[w]=nd;h.push(nd,w)}}}
+ return d;
 }
-const _F=new Float32Array(NF);
-function sampleT(x,y,z){const e=fieldsAt(x,y,z,_F);let bi=-1,br=-9;for(let i=0;i<NF;i++)if(_F[i]>=0&&LAYERS[i].r>br){br=LAYERS[i].r;bi=i}
- return{e,t:bi<0?T.DEEP:LAYERS[bi].t,r:bi<0?SEABED:br}}
-function groundR(d){const q=sampleT(d.x,d.y,d.z);return Math.max(R+.004,R+q.r)}
-const lin=c=>[Math.pow(c[0],2.2),Math.pow(c[1],2.2),Math.pow(c[2],2.2)];
-function buildTerrainGeo(){
- const g0=new THREE.IcosahedronGeometry(1,72),pa=g0.attributes.position,cnt=pa.count;
- const map=new Map(),U=[],faces=[];const idx=new Uint32Array(cnt);
- for(let i=0;i<cnt;i++){const x=pa.getX(i),y=pa.getY(i),z=pa.getZ(i),k=Math.round(x*8000)+','+Math.round(y*8000)+','+Math.round(z*8000);let u=map.get(k);if(u===undefined){u=U.length/3;map.set(k,u);U.push(x,y,z)}idx[i]=u}
+function buildField(){
+ const g0=new THREE.IcosahedronGeometry(1,72),pa=g0.attributes.position,cnt=pa.count,map=new Map(),Ua=[],idx=new Uint32Array(cnt);
+ for(let i=0;i<cnt;i++){const x=pa.getX(i),y=pa.getY(i),z=pa.getZ(i),k=Math.round(x*8000)+','+Math.round(y*8000)+','+Math.round(z*8000);let u=map.get(k);if(u===undefined){u=Ua.length/3;map.set(k,u);Ua.push(x,y,z)}idx[i]=u}
+ U=Float32Array.from(Ua);NV=U.length/3;faces=[];
  for(let i=0;i<cnt;i+=3){let a=idx[i],b=idx[i+1],c=idx[i+2];
   const ax=U[a*3],ay=U[a*3+1],az=U[a*3+2],bx=U[b*3],by=U[b*3+1],bz=U[b*3+2],cx=U[c*3],cy=U[c*3+1],cz=U[c*3+2];
   const nx=(by-ay)*(cz-az)-(bz-az)*(cy-ay),ny=(bz-az)*(cx-ax)-(bx-ax)*(cz-az),nz=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
   if(nx*(ax+bx+cx)+ny*(ay+by+cy)+nz*(az+bz+cz)<0){const t=b;b=c;c=t}faces.push(a,b,c)}
- const nv=U.length/3,FV=new Float32Array(nv*NF),tmp=new Float32Array(NF);
- for(let v=0;v<nv;v++){fieldsAt(U[v*3],U[v*3+1],U[v*3+2],tmp);FV.set(tmp,v*NF)}
+ // adjacency + vertex->faces
+ NB=Array.from({length:NV},()=>[]);const vc=new Int32Array(NV+1);
+ const link=(a,b)=>{if(!NB[a].includes(b))NB[a].push(b);if(!NB[b].includes(a))NB[b].push(a)};
+ for(let f=0;f<faces.length;f+=3){const a=faces[f],b=faces[f+1],c=faces[f+2];link(a,b);link(b,c);link(c,a);vc[a]++;vc[b]++;vc[c]++}
+ VFO=new Int32Array(NV+1);for(let v=0;v<NV;v++)VFO[v+1]=VFO[v]+vc[v];VF=new Int32Array(VFO[NV]);const fill=VFO.slice(0,NV);
+ for(let f=0;f<faces.length;f+=3){for(let k=0;k<3;k++)VF[fill[faces[f+k]]++]=f/3}
+ GRID=new Map();const cf=v=>Math.min(GR-1,Math.max(0,Math.floor((v+1)*.5*GR)));
+ for(let v=0;v<NV;v++){const key=(cf(U[v*3])*GR+cf(U[v*3+1]))*GR+cf(U[v*3+2]);let a=GRID.get(key);if(!a)GRID.set(key,a=[]);a.push(v)}
+ // base fields
+ const E=new Float32Array(NV),FO=new Float32Array(NV),ICE=new Float32Array(NV);
+ for(let v=0;v<NV;v++){const x=U[v*3],y=U[v*3+1],z=U[v*3+2],lat=Math.abs(y);E[v]=elevation(x,y,z);const m=fbm(x*2.3+50,y*2.3,z*2.3+9,3);FO[v]=Math.min((m-.06)*.3,(.8-lat)*.5);ICE[v]=lat>.78?(lat-.88-snoise(x*5,y*5,z*5)*.035):-1}
+ const A=Array.from({length:NF},()=>new Float32Array(NV));
+ const count=a=>{let c=0;for(let v=0;v<NV;v++)if(a[v]>=0)c++;return c};
+ for(let v=0;v<NV;v++){A[0][v]=E[v]+.07;A[1][v]=E[v];A[9][v]=ICE[v]}
+ // each upper layer is inset from the one below by enough that its area is <= 80% of it
+ const insetLayer=(fi,parent,thr)=>{const notP=new Uint8Array(NV);for(let v=0;v<NV;v++)notP[v]=parent[v]<0?1:0;const d=distFrom(notP),cp=count(parent);let w=.05;
+  for(;w<.55;w+=.01){let c=0;for(let v=0;v<NV;v++)if(Math.min(E[v]-thr,d[v]-w)>=0)c++;if(c<=.8*cp)break}
+  for(let v=0;v<NV;v++)A[fi][v]=Math.min(E[v]-thr,d[v]-w);return d};
+ const dB=insetLayer(2,A[1],.05),dG=insetLayer(3,A[2],.36),dM=insetLayer(4,A[3],.58);
+ const outD=a=>{const src=new Uint8Array(NV);for(let v=0;v<NV;v++)src[v]=a[v]>=0?1:0;return distFrom(src)};
+ const oG=outD(A[2]),oM=outD(A[3]),oS=outD(A[4]),dS=(()=>{const n=new Uint8Array(NV);for(let v=0;v<NV;v++)n[v]=A[4][v]<0?1:0;return distFrom(n)})();
+ const wF=.03;
+ for(let v=0;v<NV;v++){const f=FO[v];
+  A[5][v]=Math.min(f,A[1][v]>=0?dB[v]-wF:-1,oG[v]-wF);
+  A[6][v]=Math.min(f,A[2][v]>=0?dG[v]-wF:-1,oM[v]-wF);
+  A[7][v]=Math.min(f,A[3][v]>=0?dM[v]-wF:-1,oS[v]-wF);
+  A[8][v]=Math.min(f,A[4][v]>=0?dS[v]-wF:-1)}
+ FV=new Float32Array(NV*NS);for(let v=0;v<NV;v++){for(let i=0;i<NF;i++)FV[v*NS+i]=A[i][v];FV[v*NS+NF]=E[v]}
+}
+function nearestV(x,y,z){const cf=v=>Math.min(GR-1,Math.max(0,Math.floor((v+1)*.5*GR))),cx=cf(x),cy=cf(y),cz=cf(z);let b=-1,bd=-2;
+ for(let dx=-1;dx<=1;dx++){const gx=cx+dx;if(gx<0||gx>=GR)continue;for(let dy=-1;dy<=1;dy++){const gy=cy+dy;if(gy<0||gy>=GR)continue;for(let dz=-1;dz<=1;dz++){const gz=cz+dz;if(gz<0||gz>=GR)continue;
+  const c=GRID.get((gx*GR+gy)*GR+gz);if(c)for(let k=0;k<c.length;k++){const v=c[k],d=x*U[v*3]+y*U[v*3+1]+z*U[v*3+2];if(d>bd){bd=d;b=v}}}}}
+ return b}
+const _TF=new Float32Array(NS);
+function interpFields(x,y,z){
+ const v=nearestV(x,y,z);let bm=-1e9,ba=0,bb=0,bc=0,bwa=0,bwb=0,bwc=0;
+ for(let k=VFO[v];k<VFO[v+1];k++){const f=VF[k]*3,a=faces[f],b=faces[f+1],c=faces[f+2];
+  const ax=U[a*3],ay=U[a*3+1],az=U[a*3+2],bx=U[b*3],by=U[b*3+1],bz=U[b*3+2],cx=U[c*3],cy=U[c*3+1],cz=U[c*3+2];
+  const ux=bx-ax,uy=by-ay,uz=bz-az,vx=cx-ax,vy=cy-ay,vz=cz-az,nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+  const pn=x*nx+y*ny+z*nz;if(Math.abs(pn)<1e-12)continue;const t=(ax*nx+ay*ny+az*nz)/pn,qx=x*t,qy=y*t,qz=z*t,nn=nx*nx+ny*ny+nz*nz;
+  const wa=(((cy-by)*(qz-bz)-(cz-bz)*(qy-by))*nx+((cz-bz)*(qx-bx)-(cx-bx)*(qz-bz))*ny+((cx-bx)*(qy-by)-(cy-by)*(qx-bx))*nz)/nn;
+  const wb=(((ay-cy)*(qz-cz)-(az-cz)*(qy-cy))*nx+((az-cz)*(qx-cx)-(ax-cx)*(qz-cz))*ny+((ax-cx)*(qy-cy)-(ay-cy)*(qx-cx))*nz)/nn,wc=1-wa-wb;
+  const m=Math.min(wa,wb,wc);if(m>bm){bm=m;ba=a;bb=b;bc=c;bwa=wa;bwb=wb;bwc=wc;if(m>=-1e-6)break}}
+ bwa=Math.max(0,bwa);bwb=Math.max(0,bwb);bwc=Math.max(0,bwc);const sw=bwa+bwb+bwc||1;bwa/=sw;bwb/=sw;bwc/=sw;
+ for(let i=0;i<NS;i++)_TF[i]=FV[ba*NS+i]*bwa+FV[bb*NS+i]*bwb+FV[bc*NS+i]*bwc;
+}
+function sampleT(x,y,z){interpFields(x,y,z);let bi=-1,br=-9;for(let i=0;i<NF;i++)if(_TF[i]>=0&&LAYERS[i].r>br){br=LAYERS[i].r;bi=i}
+ return{e:_TF[NF],t:bi<0?T.DEEP:LAYERS[bi].t,r:bi<0?SEABED:br}}
+function groundR(d){const q=sampleT(d.x,d.y,d.z);return Math.max(R+.004,R+q.r)}
+const lin=c=>[Math.pow(c[0],2.2),Math.pow(c[1],2.2),Math.pow(c[2],2.2)];
+function buildTerrainGeo(){
  const P=[],N=[],Co=[];
- const mkv=i=>({x:U[i*3],y:U[i*3+1],z:U[i*3+2],f:Array.from(FV.subarray(i*NF,i*NF+NF))});
+ const mkv=i=>({x:U[i*3],y:U[i*3+1],z:U[i*3+2],f:Array.from(FV.subarray(i*NS,i*NS+NF))});
  const lerpV=(p,q,t)=>{let x=p.x+(q.x-p.x)*t,y=p.y+(q.y-p.y)*t,z=p.z+(q.z-p.z)*t;const l=Math.hypot(x,y,z);const f=new Array(NF);for(let k=0;k<NF;k++)f[k]=p.f[k]+(q.f[k]-p.f[k])*t;return{x:x/l,y:y/l,z:z/l,f}};
  const clip=(poly,fi,sg)=>{const out=[],n=poly.length;for(let i=0;i<n;i++){const p=poly[i],q=poly[(i+1)%n],fp=sg*p.f[fi],fq=sg*q.f[fi];if(fp>=0)out.push(p);if((fp>=0)!==(fq>=0))out.push(lerpV(p,q,fp/(fp-fq)))}return out};
  for(const L of LAYERS){
@@ -301,13 +345,13 @@ function buildTerrainGeo(){
   const capV=(p)=>{const j=1+snoise(p.x*7,p.y*7,p.z*7)*.045;P.push(p.x*rr,p.y*rr,p.z*rr);N.push(p.x,p.y,p.z);Co.push(top[0]*j,top[1]*j,top[2]*j)};
   const wall=(a,b)=>{if(pr===null)return;const ax=a.x,ay=a.y,az=a.z,bx=b.x,by=b.y,bz=b.z;
    const ex=bx-ax,ey=by-ay,ez=bz-az,ux=ax+bx,uy=ay+by,uz=az+bz,ul=Math.hypot(ux,uy,uz);
-   const ox=(ey*uz-ez*uy)/ul,oy=(ez*ux-ex*uz)/ul,oz=(ex*uy-ey*ux)/ul; // outward (right of edge)
+   const ox=(ey*uz-ez*uy)/ul,oy=(ez*ux-ex*uz)/ul,oz=(ex*uy-ey*ux)/ul;
    const pts=[[ax*rr,ay*rr,az*rr,0],[bx*rr,by*rr,bz*rr,0],[bx*pr,by*pr,bz*pr,1],[ax*pr,ay*pr,az*pr,1]];
    for(const tri of[[0,1,2],[0,2,3]]){let t=tri.map(k=>pts[k]);let n=cr3(t[0],t[1],t[2]);if(n[0]*ox+n[1]*oy+n[2]*oz<0){t=[t[0],t[2],t[1]];n=[-n[0],-n[1],-n[2]]}
     const l=Math.hypot(n[0],n[1],n[2])||1;for(const q of t){P.push(q[0],q[1],q[2]);N.push(n[0]/l,n[1]/l,n[2]/l);const c=q[3]?wlLow:wl;Co.push(c[0],c[1],c[2])}}};
   for(let f=0;f<faces.length;f+=3){
    const a=faces[f],b=faces[f+1],c=faces[f+2];let skip=false,allIn=true;
-   for(const [fi,sg] of cons){const va=sg*FV[a*NF+fi],vb=sg*FV[b*NF+fi],vc=sg*FV[c*NF+fi];if(va<0&&vb<0&&vc<0){skip=true;break}if(va<0||vb<0||vc<0)allIn=false}
+   for(const [fi,sg] of cons){const va=sg*FV[a*NS+fi],vb=sg*FV[b*NS+fi],vc=sg*FV[c*NS+fi];if(va<0&&vb<0&&vc<0){skip=true;break}if(va<0||vb<0||vc<0)allIn=false}
    if(skip)continue;
    let poly=[mkv(a),mkv(b),mkv(c)];
    if(!allIn){for(const [fi,sg] of cons){poly=clip(poly,fi,sg);if(poly.length<3)break}if(poly.length<3)continue}
@@ -366,16 +410,15 @@ function findPath(from,to){
 /* ---------- world generation ---------- */
 let START=null;
 function genWorld(seed0){
- for(let s=seed0;s<seed0+300;s++){
+ for(let s=seed0;s<seed0+40;s++){
   seedNoise(s);const r=mulberry32(s*31+7);
-  // tune sea level so about 36% is land
-  let lo=-.5,hi=.5;const smp=[];const rr=mulberry32(s);for(let i=0;i<500;i++)smp.push(randDir(rr));
-  for(let it=0;it<14;it++){SEA=(lo+hi)/2;let L=0;for(const d of smp)if(elevation(d.x,d.y,d.z)>=0)L++;if(L/smp.length>.38)hi=SEA;else lo=SEA}
-  buildNodes();if(landFrac<.28||landFrac>.5)continue;
+  let lo=-.5,hi=.5;const smp=[];const rr=mulberry32(s);for(let i=0;i<600;i++)smp.push(randDir(rr));
+  for(let it=0;it<14;it++){SEA=(lo+hi)/2;let L=0;for(const d of smp)if(elevation(d.x,d.y,d.z)>=0)L++;if(L/smp.length>.5)hi=SEA;else lo=SEA}
+  buildField();buildNodes();if(landFrac<.4||landFrac>.66)continue;
   buildAdj();
   const cand=[];
-  for(let i=0;i<NN;i++){const t=navType[i];if(t!==T.PLAINS&&t!==T.FOREST&&t!==T.DESERT)continue;const d=navDir[i];if(Math.abs(d.y)>.55)continue;
-   let ok=0;for(let k=0;k<12;k++){const p=offsetDir(d,k/12*TAU,.17),q=sampleT(p.x,p.y,p.z);if(q.t>=T.BEACH&&q.t<=T.HILLS)ok++}
+  for(let i=0;i<NN;i++){const t=navType[i];if(t!==T.PLAINS&&t!==T.FOREST)continue;const d=navDir[i];if(Math.abs(d.y)>.55)continue;
+   let ok=0;for(let k=0;k<12;k++){const p=offsetDir(d,k/12*TAU,.13),q=sampleT(p.x,p.y,p.z);if(q.t>=T.BEACH&&q.t<=T.MOUNTAIN)ok++}
    if(ok>=11)cand.push(i)}
   if(cand.length<10)continue;
   for(let tries=0;tries<60;tries++){const a=cand[(r()*cand.length)|0],b=cand[(r()*cand.length)|0];if(navComp[a]!==navComp[b])continue;const an=ang(navDir[a],navDir[b]);if(an<2.45||an>3.05)continue;
