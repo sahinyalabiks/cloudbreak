@@ -259,10 +259,10 @@ const LAYERS=[
  {n:'grass',   r:.03,  par:.01,  t:T.PLAINS,  top:[.66,.84,.25],wall:[.9,.58,.22],up:[3,9]},
  {n:'mountain',r:.09,  par:.03,  t:T.MOUNTAIN,top:[.62,.6,.6],wall:[.42,.38,.4],up:[4]},
  {n:'snow',    r:.125, par:.09,  t:T.MOUNTAIN,top:[.98,.99,1],wall:[.72,.79,.93],up:[]},
- {n:'forestB', r:.045, par:.01,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[2,9]},
- {n:'forestG', r:.065, par:.03,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[3,9]},
- {n:'forestM', r:.125, par:.09,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[4,9]},
- {n:'forestS', r:.16,  par:.125, t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[9]},
+ {n:'forestB', r:.045, par:.01,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[]},
+ {n:'forestG', r:.065, par:.03,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[]},
+ {n:'forestM', r:.125, par:.09,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[]},
+ {n:'forestS', r:.16,  par:.125, t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[]},
  {n:'ice',     r:.052, par:-.025,t:T.ICE,     top:[.9,.96,1],wall:[.62,.78,.93],up:[]}
 ];
 LAYERS.forEach((L,i)=>{L.own=i;L.R=R+L.r});
@@ -271,7 +271,8 @@ function fieldsAt(x,y,z,F){
  const e=elevation(x,y,z),lat=Math.abs(y),m=fbm(x*2.3+50,y*2.3,z*2.3+9,3);
  const fo=Math.min((m-.06)*.3,(.8-lat)*.5);
  F[0]=e+.07;F[1]=e;F[2]=e-.05;F[3]=e-.36;F[4]=e-.58;
- F[5]=Math.min(e,fo);F[6]=Math.min(e-.05,fo);F[7]=Math.min(e-.36,fo);F[8]=Math.min(e-.58,fo);
+ /* forest sits strictly inside one base layer (margin keeps it off layer edges) so forests never stack */
+ F[5]=Math.min(e-.012,.038-e,fo);F[6]=Math.min(e-.07,.34-e,fo);F[7]=Math.min(e-.38,.56-e,fo);F[8]=Math.min(e-.6,fo);
  F[9]=lat>.78?(lat-.88-snoise(x*5,y*5,z*5)*.035):-1;
  return e;
 }
@@ -418,7 +419,7 @@ const peekTex=new THREE.DataTexture(peek,pkW,pkH,THREE.RedFormat,THREE.UnsignedB
 peekTex.magFilter=peekTex.minFilter=THREE.LinearFilter;peekTex.wrapS=THREE.RepeatWrapping;peekTex.unpackAlignment=1;peekTex.needsUpdate=true;
 
 function buildPlanet(){
- terrainMesh=new THREE.Mesh(buildTerrainGeo(),new THREE.MeshStandardMaterial({vertexColors:true,roughness:.82,metalness:0}));terrainMesh.castShadow=terrainMesh.receiveShadow=true;planet.add(terrainMesh);
+ terrainMesh=new THREE.Mesh(buildTerrainGeo(),new THREE.MeshStandardMaterial({vertexColors:true,roughness:.82,metalness:0}));terrainMesh.castShadow=false;terrainMesh.receiveShadow=true;planet.add(terrainMesh);
  const sb=new THREE.Mesh(new THREE.SphereGeometry(R+SEABED,96,64),new THREE.MeshStandardMaterial({color:C(0x1c7894),roughness:.9}));planet.add(sb);
  oceanMesh=new THREE.Mesh(new THREE.SphereGeometry(R,160,110),new THREE.MeshPhongMaterial({color:C(0x23a3c4),transparent:true,opacity:.62,shininess:120,specular:new THREE.Color(0xbfe4f2)}));oceanMesh.renderOrder=1;planet.add(oceanMesh);
  // territory lines + fx/entity roots
