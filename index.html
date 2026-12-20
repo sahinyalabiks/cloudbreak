@@ -237,9 +237,9 @@ function snoise(xin,yin,zin){
 function fbm(x,y,z,o){let a=1,f=1,s=0,n=0;for(let i=0;i<o;i++){s+=a*snoise(x*f,y*f,z*f);n+=a;a*=.5;f*=2.03}return s/n}
 
 /* ---------- terrain model ---------- */
-const T={DEEP:0,SHALLOW:1,BEACH:2,PLAINS:3,FOREST:4,DESERT:5,HILLS:6,MOUNTAIN:7,ICE:8};
-const TNAME=['Deep Ocean','Shallows','Beach','Plains','Forest','Desert','Hills','Mountains','Ice Cap'];
-const TCOST=[0,0,1,1,1.5,1.25,1.7,2.8,2.2];
+const T={DEEP:0,SHALLOW:1,BEACH:2,PLAINS:3,FOREST:4,DESERT:5,HILLS:6,MOUNTAIN:7,ICE:8,SNOW:9};
+const TNAME=['Deep Ocean','Shallows','Beach','Plains','Forest','Desert','Hills','Mountains','Ice Cap','Snowy Peaks'];
+const TCOST=[0,0,1,1,1.5,1.25,1.7,2.8,2.2,3.2];
 let SEA=0;   // offset tuned per seed
 function elevation(x,y,z){
  const c=fbm(x*.95+3.1,y*.95,z*.95,4);
@@ -258,10 +258,10 @@ const LAYERS=[
  {n:'beach',   r:.01,  par:-.025,t:T.BEACH,   top:[.98,.88,.55],wall:[.88,.68,.36],up:[2,9]},
  {n:'grass',   r:.03,  par:.01,  t:T.PLAINS,  top:[.66,.84,.25],wall:[.9,.58,.22],up:[3,9]},
  {n:'mountain',r:.09,  par:.03,  t:T.MOUNTAIN,top:[.62,.6,.6],wall:[.42,.38,.4],up:[4]},
- {n:'snow',    r:.125, par:.09,  t:T.MOUNTAIN,top:[.98,.99,1],wall:[.72,.79,.93],up:[]},
+ {n:'snow',    r:.125, par:.09,  t:T.SNOW,top:[.98,.99,1],wall:[.72,.79,.93],up:[]},
  {n:'forestB', r:.045, par:.01,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[]},
  {n:'forestG', r:.065, par:.03,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[]},
- {n:'forestM', r:.125, par:.09,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[]},
+ {n:'forestM', r:.115, par:.09,  t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[]},
  {n:'forestS', r:.16,  par:.125, t:T.FOREST,  top:FOR_TOP,wall:FOR_WALL,up:[]},
  {n:'ice',     r:.052, par:-.025,t:T.ICE,     top:[.9,.96,1],wall:[.62,.78,.93],up:[]}
 ];
@@ -294,23 +294,23 @@ function buildField(){
  for(let v=0;v<NV;v++){const key=(cf(U[v*3])*GR+cf(U[v*3+1]))*GR+cf(U[v*3+2]);let a=GRID.get(key);if(!a)GRID.set(key,a=[]);a.push(v)}
  // base fields
  const E=new Float32Array(NV),FO=new Float32Array(NV),ICE=new Float32Array(NV);
- for(let v=0;v<NV;v++){const x=U[v*3],y=U[v*3+1],z=U[v*3+2],lat=Math.abs(y);E[v]=elevation(x,y,z);const m=fbm(x*2.3+50,y*2.3,z*2.3+9,3);FO[v]=Math.min((m-.06)*.3,(.8-lat)*.5);ICE[v]=lat>.78?(lat-.88-snoise(x*5,y*5,z*5)*.035):-1}
+ for(let v=0;v<NV;v++){const x=U[v*3],y=U[v*3+1],z=U[v*3+2],lat=Math.abs(y);E[v]=elevation(x,y,z);const m=fbm(x*2.3+50,y*2.3,z*2.3+9,3);FO[v]=Math.min((m-.06)*.3,(.8-lat)*.5);ICE[v]=lat>.86?(lat-.93-snoise(x*5,y*5,z*5)*.035):-1}
  const A=Array.from({length:NF},()=>new Float32Array(NV));
  const count=a=>{let c=0;for(let v=0;v<NV;v++)if(a[v]>=0)c++;return c};
  for(let v=0;v<NV;v++){A[0][v]=E[v]+.07;A[1][v]=E[v];A[9][v]=ICE[v]}
  // each upper layer is inset from the one below by enough that its area is <= 80% of it
- const insetLayer=(fi,parent,thr)=>{const notP=new Uint8Array(NV);for(let v=0;v<NV;v++)notP[v]=parent[v]<0?1:0;const d=distFrom(notP),cp=count(parent);let w=.05;
-  for(;w<.55;w+=.01){let c=0;for(let v=0;v<NV;v++)if(Math.min(E[v]-thr,d[v]-w)>=0)c++;if(c<=.8*cp)break}
+ const insetLayer=(fi,parent,thr,ratio=.8)=>{const notP=new Uint8Array(NV);for(let v=0;v<NV;v++)notP[v]=parent[v]<0?1:0;const d=distFrom(notP),cp=count(parent);let w=.05;
+  for(;w<.55;w+=.01){let c=0;for(let v=0;v<NV;v++)if(Math.min(E[v]-thr,d[v]-w)>=0)c++;if(c<=ratio*cp)break}
   for(let v=0;v<NV;v++)A[fi][v]=Math.min(E[v]-thr,d[v]-w);return d};
- const dB=insetLayer(2,A[1],.05),dG=insetLayer(3,A[2],.36),dM=insetLayer(4,A[3],.58);
+ const dB=insetLayer(2,A[1],.05),dG=insetLayer(3,A[2],.36),dM=insetLayer(4,A[3],.74,.22);
  const outD=a=>{const src=new Uint8Array(NV);for(let v=0;v<NV;v++)src[v]=a[v]>=0?1:0;return distFrom(src)};
  const oG=outD(A[2]),oM=outD(A[3]),oS=outD(A[4]),dS=(()=>{const n=new Uint8Array(NV);for(let v=0;v<NV;v++)n[v]=A[4][v]<0?1:0;return distFrom(n)})();
  const wF=.03;
  for(let v=0;v<NV;v++){const f=FO[v];
-  A[5][v]=Math.min(f,A[1][v]>=0?dB[v]-wF:-1,oG[v]-wF);
+  A[5][v]=-1;
   A[6][v]=Math.min(f,A[2][v]>=0?dG[v]-wF:-1,oM[v]-wF);
   A[7][v]=Math.min(f,A[3][v]>=0?dM[v]-wF:-1,oS[v]-wF);
-  A[8][v]=Math.min(f,A[4][v]>=0?dS[v]-wF:-1)}
+  A[8][v]=-1}
  FV=new Float32Array(NV*NS);for(let v=0;v<NV;v++){for(let i=0;i<NF;i++)FV[v*NS+i]=A[i][v];FV[v*NS+NF]=E[v]}
 }
 function nearestV(x,y,z){const cf=v=>Math.min(GR-1,Math.max(0,Math.floor((v+1)*.5*GR))),cx=cf(x),cy=cf(y),cz=cf(z);let b=-1,bd=-2;
@@ -420,6 +420,8 @@ function genWorld(seed0){
   for(let i=0;i<NN;i++){const t=navType[i];if(t!==T.PLAINS&&t!==T.FOREST)continue;const d=navDir[i];if(Math.abs(d.y)>.55)continue;
    let ok=0;for(let k=0;k<12;k++){const p=offsetDir(d,k/12*TAU,.13),q=sampleT(p.x,p.y,p.z);if(q.t>=T.BEACH&&q.t<=T.MOUNTAIN)ok++}
    if(ok>=11)cand.push(i)}
+  const hasNear=(d,ts)=>{const f=new Set();for(let k=0;k<60;k++){const p=offsetDir(d,k*2.4,.1+(k%6)*.08),q=sampleT(p.x,p.y,p.z);f.add(q.t)}return ts.every(t=>f.has(t))};
+  for(let j=cand.length-1;j>=0;j--)if(!hasNear(navDir[cand[j]],[T.MOUNTAIN,T.BEACH,T.PLAINS]))cand.splice(j,1);
   if(cand.length<10)continue;
   for(let tries=0;tries<60;tries++){const a=cand[(r()*cand.length)|0],b=cand[(r()*cand.length)|0];if(navComp[a]!==navComp[b])continue;const an=ang(navDir[a],navDir[b]);if(an<2.45||an>3.05)continue;
    START={p:navDir[a].clone(),e:navDir[b].clone(),seed:s};return START}
@@ -621,12 +623,12 @@ const UNIT={
 };
 const BLD={
  capital:{name:'Capital',hp:1300,vis:.46,terr:.62,rad:.085,train:['scout','soldier'],icon:'home',income:1.5,dmg:12,range:.15,cd:1.5,proj:'arrow',time:1,desc:'Your seat of power.'},
- outpost:{name:'Outpost',cost:60,time:8,hp:260,vis:.4,terr:.5,rad:.045,icon:'outpost',desc:'Extends territory & sight. Built in forests.'},
- mine:{name:'Mine',cost:50,time:7,hp:220,vis:.2,terr:0,rad:.055,icon:'mine',income:2,desc:'+2 gold/s. Built on beaches.'},
+ outpost:{name:'Outpost',cost:60,time:8,hp:260,vis:.4,terr:.5,rad:.045,icon:'outpost',desc:'Extends territory & sight. Built on sand.'},
+ mine:{name:'Mine',cost:50,time:7,hp:220,vis:.2,terr:0,rad:.055,icon:'mine',income:2,desc:'+2 gold/s. Built on grey mountains.'},
  barracks:{name:'Barracks',cost:90,time:10,hp:420,vis:.22,terr:0,rad:.065,train:['soldier','catapult'],icon:'barracks',desc:'Trains soldiers and catapults. Built on grass.'},
- tower:{name:'Watchtower',cost:80,time:9,hp:380,vis:.34,terr:.22,rad:.05,icon:'tower',dmg:14,range:.18,cd:1.1,proj:'arrow',desc:'Shoots enemies in range. Built on mountains.'}
+ tower:{name:'Watchtower',cost:80,time:9,hp:380,vis:.34,terr:.22,rad:.05,icon:'tower',dmg:14,range:.18,cd:1.1,proj:'arrow',desc:'Shoots enemies in range. Built on snowy peaks.'}
 };
-const TB={[T.PLAINS]:'barracks',[T.FOREST]:'outpost',[T.MOUNTAIN]:'tower',[T.BEACH]:'mine'};
+const TB={[T.PLAINS]:'barracks',[T.BEACH]:'outpost',[T.MOUNTAIN]:'mine',[T.SNOW]:'tower'};
 const buildingFor=d=>TB[sampleT(d.x,d.y,d.z).t]||null;
 const entRoot=new THREE.Group(),fxRoot=new THREE.Group(),terrRoot=new THREE.Group();
 const S={speed:1,started:false,over:false,t:0,gold:[0,0],sel:new Set(),build:null,focus:null,tut:0,tutT:0,rot:0,lost:0,killed:0,alertT:-99,alertDir:null,aiNext:3};
@@ -637,7 +639,7 @@ function addEnt(team,kind,type,dir,instant=true){
  const spec=(kind==='bld'?BLD:UNIT)[type];
  const e={id:nextId++,team,kind,type,spec,dir:dir.clone(),hp:spec.hp,maxhp:spec.hp,rad:spec.rad,cd:rnd()*.5,order:null,path:null,wi:0,goal:null,heading:tangent(dir),queue:[],prog:instant?1:0,
   r:groundR(dir),vis:team===0,seen:team===0,lastRev:null,sx:0,sy:0,front:false,flash:0,speedMul:1,tf:0,acq:rnd()*.4,repath:0,spawn:0,mult:1,moving:false};
- if(kind==='bld'){const s=sampleT(dir.x,dir.y,dir.z);if(type==='mine'&&s.t===T.MOUNTAIN)e.mult=2}
+ if(kind==='bld'){const s=sampleT(dir.x,dir.y,dir.z);}
  e.mesh=makeMesh(e);entRoot.add(e.mesh);ents.push(e);byId.set(e.id,e);orient(e.mesh,e.dir,e.heading,e.kind==='bld'?e.r-.012:e.r+(e.type==='scout'?.0:0));
  e.mesh.visible=team===0;if(kind==='bld'&&!instant)e.mesh.userData.body.scale.y=.05;
  e.spawn=kind==='unit'?1:0;
@@ -778,7 +780,7 @@ function rebuildTerr(){
 
 /* ---------- AI ---------- */
 function aiPlace(type){const cap=ents.find(e=>e.team===1&&e.type==='capital');if(!cap)return false;
- const near=type==='tower'?[.12,.5]:[.1,.55];
+ const near=[.1,.6];
  for(let k=0;k<90;k++){const d=offsetDir(cap.dir,rnd()*TAU,near[0]+rnd()*(near[1]-near[0]));if(buildingFor(d)===type&&validPlace(1,type,d,false).ok){placeBuilding(1,type,d);return true}}return false}
 function aiTick(){
  const cap=ents.find(e=>e.team===1&&e.type==='capital');if(!cap)return;
@@ -1015,7 +1017,7 @@ function init(){
  for(const e of ents)if(e.team===1)e.mesh.visible=false;
  $('how').style.display='grid';$('tsub').textContent='';
  const b=$('startBtn');b.disabled=false;b.textContent='Begin';b.addEventListener('click',startGame);
- window.__G={S,ents,planet,camera,focusOn,reveal,findPath,get camT(){return camTarget},set camT(v){camTarget=v},THREE,gen:st,land:landFrac,kill};
+ window.__G={S,ents,planet,camera,focusOn,reveal,findPath,get camT(){return camTarget},set camT(v){camTarget=v},THREE,sampleT,aiPlace,gen:st,land:landFrac,kill};
 }
 resize();requestAnimationFrame(frame);
 setTimeout(init,60);
