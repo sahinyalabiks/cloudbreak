@@ -454,7 +454,7 @@ const stars=new THREE.Group();scene.add(stars);
  stars.add(new THREE.Points(g,new THREE.PointsMaterial({size:sz,sizeAttenuation:false,vertexColors:true,transparent:true,opacity:.9,depthWrite:false,fog:false})))}})();
 
 /* ---------- planet meshes ---------- */
-let terrainMesh,oceanMesh,treeMesh,cloudMats=[],atmo;
+let terrainMesh,oceanMesh,treeMesh,cloudMats=[],cloudMesh,atmo;
 const maskW=1024,maskH=512,mask=new Uint8Array(maskW*maskH);
 const maskTex=new THREE.DataTexture(mask,maskW,maskH,THREE.RedFormat,THREE.UnsignedByteType);
 maskTex.magFilter=maskTex.minFilter=THREE.LinearFilter;maskTex.wrapS=THREE.RepeatWrapping;maskTex.unpackAlignment=1;maskTex.needsUpdate=true;
@@ -463,6 +463,81 @@ const pkW=256,pkH=128,peek=new Uint8Array(pkW*pkH);
 const peekTex=new THREE.DataTexture(peek,pkW,pkH,THREE.RedFormat,THREE.UnsignedByteType);
 peekTex.magFilter=peekTex.minFilter=THREE.LinearFilter;peekTex.wrapS=THREE.RepeatWrapping;peekTex.unpackAlignment=1;peekTex.needsUpdate=true;
 
+
+/* ---------- solid prism clouds (fog of war), chunked in cells that sink away when revealed ---------- */
+function buildClouds(){
+ const g0=new THREE.IcosahedronGeometry(1,30),pa=g0.attributes.position,cnt=pa.count,map=new Map(),Ua=[],idx=new Uint32Array(cnt);
+ for(let i=0;i<cnt;i++){const x=pa.getX(i),y=pa.getY(i),z=pa.getZ(i),k=Math.round(x*5000)+','+Math.round(y*5000)+','+Math.round(z*5000);let u=map.get(k);if(u===undefined){u=Ua.length/3;map.set(k,u);Ua.push(x,y,z)}idx[i]=u}
+ const CU=Float32Array.from(Ua),NVc=CU.length/3,F=[];
+ for(let i=0;i<cnt;i+=3){let a=idx[i],b=idx[i+1],c=idx[i+2];
+  const ax=CU[a*3],ay=CU[a*3+1],az=CU[a*3+2],bx=CU[b*3],by=CU[b*3+1],bz=CU[b*3+2],cx=CU[c*3],cy=CU[c*3+1],cz=CU[c*3+2];
+  const nx=(by-ay)*(cz-az)-(bz-az)*(cy-ay),ny=(bz-az)*(cx-ax)-(bx-ax)*(cz-az),nz=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
+  if(nx*(ax+bx+cx)+ny*(ay+by+cy)+nz*(az+bz+cz)<0){const t=b;b=c;c=t}F.push(a,b,c)}
+ const NFc=F.length/3;
+ // cell centres (fibonacci) + lookup grid
+ const NC=820,cen=new Float32Array(NC*3),GRc=12,cg=new Map(),cf=v=>Math.min(GRc-1,Math.max(0,Math.floor((v+1)*.5*GRc)));
+ for(let i=0;i<NC;i++){const y=1-2*(i+.5)/NC,r=Math.sqrt(1-y*y),th=i*2.399963;cen[i*3]=Math.cos(th)*r;cen[i*3+1]=y;cen[i*3+2]=Math.sin(th)*r;
+  const key=(cf(cen[i*3])*GRc+cf(y))*GRc+cf(cen[i*3+2]);let a=cg.get(key);if(!a)cg.set(key,a=[]);a.push(i)}
+ const cellOf=(x,y,z)=>{const l=Math.hypot(x,y,z);x/=l;y/=l;z/=l;const cx=cf(x),cy=cf(y),cz=cf(z);let b=0,bd=-2;
+  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){const gx=cx+dx,gy=cy+dy,gz=cz+dz;if(gx<0||gy<0||gz<0||gx>=GRc||gy>=GRc||gz>=GRc)continue;const c=cg.get((gx*GRc+gy)*GRc+gz);if(c)for(const k of c){const d=x*cen[k*3]+y*cen[k*3+1]+z*cen[k*3+2];if(d>bd){bd=d;b=k}}}
+  return b};
+ const fcell=new Int32Array(NFc);
+ for(let f=0;f<NFc;f++){const a=F[f*3],b=F[f*3+1],c=F[f*3+2];fcell[f]=cellOf(CU[a*3]+CU[b*3]+CU[c*3],CU[a*3+1]+CU[b*3+1]+CU[c*3+1],CU[a*3+2]+CU[b*3+2]+CU[c*3+2])}
+ // edge -> faces
+ const em=new Map();for(let f=0;f<NFc;f++)for(let k=0;k<3;k++){const a=F[f*3+k],b=F[f*3+(k+1)%3],key=Math.min(a,b)*NVc+Math.max(a,b);let e=em.get(key);if(!e)em.set(key,e=[]);e.push(f)}
+ // upper tier field: noise, ~45% of the sky
+ const val=new Float32Array(NVc);for(let v=0;v<NVc;v++){const x=CU[v*3],y=CU[v*3+1],z=CU[v*3+2];val[v]=fbm(x*2.1+11,y*2.1+7,z*2.1+3,3)+snoise(x*5+3,y*5,z*5)*.05}
+ const srt=Float32Array.from(val).sort(),thr=srt[Math.floor(NVc*.55)];
+ const FLOOR=R+.15,R1=R+.23,R2=R+.31;
+ const P=[],D=[],RR=[],CE=[],NN_=[],SH=[];
+ const shadeAt=(x,y,z,t)=>(.965+snoise(x*4,y*4,z*4)*.03)+t*.03;
+ const tri=(pts,n,cell,t)=>{ // pts: [{x,y,z,r}] unit dir + radius
+  const q=pts.map(p=>[p.x*p.r,p.y*p.r,p.z*p.r]);const ux=q[1][0]-q[0][0],uy=q[1][1]-q[0][1],uz=q[1][2]-q[0][2],vx=q[2][0]-q[0][0],vy=q[2][1]-q[0][1],vz=q[2][2]-q[0][2];
+  const cx=uy*vz-uz*vy,cy=uz*vx-ux*vz,cz=ux*vy-uy*vx;let o=[0,1,2];if(cx*n[0]+cy*n[1]+cz*n[2]<0)o=[0,2,1];
+  for(const i of o){const p=pts[i];P.push(q[i][0],q[i][1],q[i][2]);D.push(p.x,p.y,p.z);RR.push(p.r);CE.push(cen[cell*3],cen[cell*3+1],cen[cell*3+2]);NN_.push(n[0],n[1],n[2]);SH.push(shadeAt(p.x,p.y,p.z,t))}};
+ const wall=(a,b,rt,rb,cell,fc,t)=>{const ex=b.x-a.x,ey=b.y-a.y,ez=b.z-a.z,mx=a.x+b.x,my=a.y+b.y,mz=a.z+b.z,ml=Math.hypot(mx,my,mz);
+  let nx=ey*mz-ez*my,ny=ez*mx-ex*mz,nz=ex*my-ey*mx;const nl=Math.hypot(nx,ny,nz)||1;nx/=nl;ny/=nl;nz/=nl;
+  if(nx*(mx/ml-fc[0])+ny*(my/ml-fc[1])+nz*(mz/ml-fc[2])<0){nx=-nx;ny=-ny;nz=-nz}
+  const A=(r)=>({x:a.x,y:a.y,z:a.z,r}),B=(r)=>({x:b.x,y:b.y,z:b.z,r});
+  tri([A(rt),B(rt),B(rb)],[nx,ny,nz],cell,t);tri([A(rt),B(rb),A(rb)],[nx,ny,nz],cell,t)};
+ const vtx=i=>({x:CU[i*3],y:CU[i*3+1],z:CU[i*3+2],f:val[i]-thr});
+ const lerpP=(p,q,t)=>{const x=p.x+(q.x-p.x)*t,y=p.y+(q.y-p.y)*t,z=p.z+(q.z-p.z)*t,l=Math.hypot(x,y,z);return{x:x/l,y:y/l,z:z/l,f:p.f+(q.f-p.f)*t}};
+ for(let f=0;f<NFc;f++){
+  const ia=F[f*3],ib=F[f*3+1],ic=F[f*3+2],cell=fcell[f],V=[vtx(ia),vtx(ib),vtx(ic)];
+  let fx=V[0].x+V[1].x+V[2].x,fy=V[0].y+V[1].y+V[2].y,fz=V[0].z+V[1].z+V[2].z;const fl=Math.hypot(fx,fy,fz);const fc=[fx/fl,fy/fl,fz/fl];
+  // tier 1 cap
+  tri(V.map(p=>({x:p.x,y:p.y,z:p.z,r:R1})),fc,cell,0);
+  // upper tier: clip polygon by f>=0
+  let poly=[],n=3;for(let i=0;i<3;i++){const p=V[i],q=V[(i+1)%3];if(p.f>=0)poly.push(p);if((p.f>=0)!==(q.f>=0))poly.push(lerpP(p,q,p.f/(p.f-q.f)))}
+  if(poly.length>=3){for(let k=1;k<poly.length-1;k++)tri([poly[0],poly[k],poly[k+1]].map(p=>({x:p.x,y:p.y,z:p.z,r:R2})),fc,cell,1);
+   const m=poly.length;for(let k=0;k<m;k++){const p=poly[k],q=poly[(k+1)%m];if(Math.abs(p.f)<1e-5&&Math.abs(q.f)<1e-5)wall(p,q,R2,R1,cell,fc,1)}}
+  // cell boundary walls
+  for(let i=0;i<3;i++){const ea=F[f*3+i],eb=F[f*3+(i+1)%3],key=Math.min(ea,eb)*NVc+Math.max(ea,eb),fs=em.get(key);let other=-1;for(const g of fs)if(g!==f)other=g;
+   if(other<0||fcell[other]===cell)continue;
+   const p=V[i],q=V[(i+1)%3];wall(p,q,R1,FLOOR,cell,fc,0);
+   // part of the edge that carries the upper tier
+   let s0=null,s1=null;if(p.f>=0&&q.f>=0){s0=p;s1=q}else if(p.f>=0||q.f>=0){const mm=lerpP(p,q,p.f/(p.f-q.f));if(p.f>=0){s0=p;s1=mm}else{s0=mm;s1=q}}
+   if(s0)wall(s0,s1,R2,R1,cell,fc,1)}
+ }
+ const g=new THREE.BufferGeometry();
+ g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(P),3));
+ g.setAttribute('aDir',new THREE.BufferAttribute(new Float32Array(D),3));
+ g.setAttribute('aR',new THREE.BufferAttribute(new Float32Array(RR),1));
+ g.setAttribute('aCell',new THREE.BufferAttribute(new Float32Array(CE),3));
+ g.setAttribute('aN',new THREE.BufferAttribute(new Float32Array(NN_),3));
+ g.setAttribute('aShade',new THREE.BufferAttribute(new Float32Array(SH),1));
+ const mat=new THREE.ShaderMaterial({uniforms:{uMask:{value:maskTex},uSun:{value:SUN.clone()},uFloor:{value:FLOOR}},
+  vertexShader:`attribute vec3 aDir,aCell,aN;attribute float aR,aShade;uniform sampler2D uMask;uniform float uFloor;varying vec3 vN;varying float vS;
+  void main(){vec3 c=normalize(aCell);float u=atan(c.z,c.x)/6.2831853+.5;float v=asin(clamp(c.y,-1.,1.))/3.1415926+.5;
+   float k=smoothstep(.1,.75,texture2D(uMask,vec2(u,v)).r);
+   if(k>.985){gl_Position=vec4(2.,2.,2.,1.);vN=vec3(0.);vS=0.;return;}
+   float r=mix(aR,uFloor,k);vN=mat3(modelMatrix)*aN;vS=aShade;
+   gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(aDir*r,1.);}`,
+  fragmentShader:`precision highp float;uniform vec3 uSun;varying vec3 vN;varying float vS;
+  void main(){vec3 n=normalize(vN);float l=clamp(dot(n,uSun)*.5+.55,0.,1.);l=l*l*(3.-2.*l);
+   vec3 col=mix(vec3(.36,.43,.62),vec3(1.,.985,.955),l)*vS;gl_FragColor=vec4(col,1.);}`});
+ const mesh=new THREE.Mesh(g,mat);mesh.frustumCulled=false;mesh.renderOrder=2;planet.add(mesh);cloudMesh=mesh;
+}
 function buildPlanet(){
  terrainMesh=new THREE.Mesh(buildTerrainGeo(),new THREE.MeshStandardMaterial({vertexColors:true,roughness:.82,metalness:0}));terrainMesh.castShadow=false;terrainMesh.receiveShadow=true;planet.add(terrainMesh);
  const sb=new THREE.Mesh(new THREE.SphereGeometry(R+SEABED,96,64),new THREE.MeshStandardMaterial({color:C(0x1c7894),roughness:.9}));planet.add(sb);
@@ -499,10 +574,7 @@ function buildPlanet(){
   col+=vec3(1.0,.5,.25)*.22*smoothstep(-.02,.12,sd)*smoothstep(.4,.1,sd);
   gl_FragColor=vec4(col,alpha);
  }`;
- [[2.78,3.4,3.0,1.0,0.0,.0035,2],[2.95,4.2,41.0,.62,.15,-.0025,3]].forEach(([rad,sc,seed,dense,wisp,drift,ro])=>{
-  const mat=new THREE.ShaderMaterial({vertexShader:cvert,fragmentShader:cfrag,transparent:true,depthWrite:false,
-   uniforms:{uMask:{value:maskTex},uPeek:{value:peekTex},uSun:{value:SUN.clone()},uSunL:{value:new V3()},uTime:{value:0},uScale:{value:sc},uSeed:{value:seed},uDense:{value:dense},uWisp:{value:wisp},uDrift:{value:drift}}});
-  const m=new THREE.Mesh(new THREE.SphereGeometry(rad,140,100),mat);m.renderOrder=ro;planet.add(m);cloudMats.push(mat)});
+ buildClouds();
  // atmosphere (world space, outside planet group)
  const am=new THREE.ShaderMaterial({transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
   uniforms:{uCam:{value:new V3(0,0,camDist)},uSun:{value:SUN.clone()},uR:{value:R},uRa:{value:R*1.3}},
